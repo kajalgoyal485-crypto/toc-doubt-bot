@@ -128,7 +128,8 @@ Student ka sawal: {question}"""
             return "Aaj ki free limit khatam ho gayi hai, thodi der baad try karo."
         if "404" in msg:
             return "Model ka naam purana ho gaya hai. Secrets mein GEMINI_MODEL naya naam daalo."
-        return "Kuch gadbad ho gayi, thodi der baad dobara try karo."
+        safe = msg.replace(API_KEY, "***") if API_KEY else msg
+        return f"Kuch gadbad ho gayi. Ye error yahan paste kar do:\n\n`{type(e).__name__}: {safe[:400]}`"
 
 
 st.title("📘 TOC Doubt Bot (RGPV CD-501)")
