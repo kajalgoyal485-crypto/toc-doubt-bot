@@ -1,14 +1,7 @@
+import math
 import os
-import sys
+import re
 
-# Streamlit Cloud par purana sqlite ho sakta hai, Chroma ko naya chahiye
-try:
-    __import__("pysqlite3")
-    sys.modules["sqlite3"] = sys.modules.pop("pysqlite3")
-except Exception:
-    pass
-
-import chromadb
 import streamlit as st
 from google import genai
 
@@ -66,38 +59,64 @@ NOTES = [
 ]
 
 
-@st.cache_resource
-def get_collection():
-    db = chromadb.Client()
-    col = db.get_or_create_collection("toc_notes")
-    col.add(
-        documents=[text for _, text in NOTES],
-        metadatas=[{"unit": unit} for unit, _ in NOTES],
-        ids=[str(i) for i in range(len(NOTES))],
-    )
-    return col
+# ---------- Halka keyword search (Chroma ki jagah, koi extra library nahi) ----------
+def tokenize(text):
+    return re.findall(r"[a-z0-9]+", text.lower())
 
 
-def answer(col, question, unit):
+DOC_LISTS = [tokenize(text) for _, text in NOTES]
+DOC_TOKENS = [set(toks) for toks in DOC_LISTS]
+DOC_BIGRAMS = [set(zip(toks, toks[1:])) for toks in DOC_LISTS]
+N = len(NOTES)
+DF = {}
+for toks in DOC_TOKENS:
+    for t in toks:
+        DF[t] = DF.get(t, 0) + 1
+# Jo shabd 35% se zyada notes mein hain (hai, ka, to...) wo search ke kaam ke nahi
+IDF = {t: math.log(1 + N / df) for t, df in DF.items() if df <= 0.35 * N}
+
+
+def search(question, unit, k=3):
+    q_list = tokenize(question)
+    q_tokens = {t for t in q_list if len(t) > 1}
+    q_bigrams = set(zip(q_list, q_list[1:]))
+    scored = []
+    for i, (u, text) in enumerate(NOTES):
+        if unit != "All units" and u != int(unit.split()[-1]):
+            continue
+        score = sum(IDF.get(t, 0) for t in q_tokens if t in DOC_TOKENS[i])
+        if score > 0:
+            # Ek saath aaye shabd (jaise "cfg to pda") ko extra number
+            score += 1.5 * len(q_bigrams & DOC_BIGRAMS[i])
+            scored.append((score, text))
+    scored.sort(reverse=True)
+    return [text for _, text in scored[:k]]
+
+
+def answer(question, unit):
     if not API_KEY:
         return "App mein GEMINI_API_KEY set nahi hai. Settings -> Secrets mein daalo."
 
-    kwargs = {"query_texts": [question], "n_results": 3}
-    if unit != "All units":
-        kwargs["where"] = {"unit": int(unit.split()[-1])}
-    hits = col.query(**kwargs)["documents"][0]
-    if not hits:
-        return "Is unit mein is doubt ke liye mere notes mein kuch nahi hai."
+    hits = search(question, unit)
+    notes_text = "\n\n".join(hits) if hits else "(Is doubt ke liye koi matching note nahi mila)"
 
-    context = "\n\n".join(hits)
-    prompt = f"""Tum ek TOC (Theory of Computation) ke teacher ho.
-Sirf neeche diye context ke basis par Hinglish mein simple, step-by-step jawab do.
-Agar context mein jawab nahi hai to bolo "mere notes mein ye nahi hai".
+    prompt = f"""Tum ek TOC (Theory of Computation) ke teacher ho, RGPV B.Tech 5th semester ke students ke liye.
+TOC mein ye aata hai: automata (DFA, NFA, Moore, Mealy), regular expressions, grammars (CFG, CNF, GNF),
+PDA, Turing machine, decidability, halting problem, P aur NP.
 
-Context:
-{context}
+Niyam:
+1. Agar sawal TOC (ya formal languages aur automata) se related hai, to hamesha jawab do.
+   Neeche diye "Notes" mein relevant jankari ho to use pehle use karo. Notes mein na ho to
+   apne TOC ke gyan se jawab do.
+2. Simple Hinglish mein, step-by-step samjhao. Numerical ho to steps aur chhota example do.
+3. Agar sawal TOC se bilkul related nahi hai (jaise general knowledge ya koi aur subject), to politely
+   bolo: "Main sirf TOC ke sawalon ka jawab deta hoon."
+4. Pakka nahi ho to andaza mat lagao, bolo ki ek baar apni textbook ya teacher se check kar lo.
 
-Doubt: {question}"""
+Notes:
+{notes_text}
+
+Student ka sawal: {question}"""
 
     try:
         gem = genai.Client(api_key=API_KEY)
@@ -113,7 +132,7 @@ Doubt: {question}"""
 
 
 st.title("📘 TOC Doubt Bot (RGPV CD-501)")
-st.caption("Apne TOC notes aur PYQ solved answers se doubt poochho.")
+st.caption("TOC ka koi bhi doubt poochho. Mere notes aur PYQ solved answers pehle use hote hain.")
 
 unit = st.selectbox("Unit chuno", ["All units", "Unit 1", "Unit 2", "Unit 3", "Unit 4", "Unit 5"])
 question = st.text_area("Apna doubt likho", placeholder="CFG to PDA kaise karte hain?")
@@ -123,5 +142,4 @@ if st.button("Jawab do"):
         st.warning("Pehle doubt likho.")
     else:
         with st.spinner("Soch raha hoon..."):
-            col = get_collection()
-            st.markdown(answer(col, question, unit))
+            st.markdown(answer(question, unit))
